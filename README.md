@@ -16,6 +16,7 @@ A curated collection of diagnostic and administrative tools for Splunk environme
     - [Storage \& Volume Management](#storage--volume-management)
     - [Performance \& Diagnostics](#performance--diagnostics)
     - [Testing \& Validation](#testing--validation)
+    - [SOAR Diagnostics](#soar-diagnostics)
   - [General Requirements](#general-requirements)
   - [Contributing](#contributing)
     - [Adding a New Script](#adding-a-new-script)
@@ -24,6 +25,7 @@ A curated collection of diagnostic and administrative tools for Splunk environme
     - [Submitting Scripts](#submitting-scripts)
   - [Authors](#authors)
   - [Changelog](#changelog)
+    - [v1.8.0 - 2026-06-24](#v180---2026-06-24)
     - [v1.7.2 - 2026-05-14](#v172---2026-05-14)
     - [v1.7.1 - 2026-05-04](#v171---2026-05-04)
     - [v1.7.0 - 2026-04-21](#v170---2026-04-21)
@@ -152,6 +154,13 @@ Requires Splunk Enterprise access. See individual tool READMEs for detailed usag
 - **Problem**: Need to test Windows event log ingestion with specific event sizes
 - **Solution**: PowerShell script to generate custom-sized event log entries
 
+### SOAR Diagnostics
+
+**[SOAR Health Check](soar-health-check/README.md)** - Collect comprehensive diagnostics from a Splunk SOAR instance
+
+- **Problem**: Need a single snapshot of SOAR system state, services, database, and configuration for support case analysis
+- **Solution**: Gathers system metrics, SOAR service status, `dbdiag`/PostgreSQL health, redacted config, network details, cluster/standby status, and file ownership integrity into a timestamped log
+
 ## General Requirements
 
 Most scripts require one or more of:
@@ -253,6 +262,12 @@ Send scripts to the repository maintainer for review. Include:
 - Rob Hilgefort (rhilgefort@splunk.com) - Repository setup, review, and stewardship
 
 ## Changelog
+
+### v1.8.0 - 2026-06-24
+
+**Added:**
+
+- `soar-health-check` - Diagnostic utility that collects system metrics, SOAR service status, database health, redacted configuration, network details, cluster/standby status, and file ownership integrity from a Splunk SOAR instance into a timestamped log (contributed by Paolo Massara and Chris Allsup, SOAR Support)
 
 ### v1.7.2 - 2026-05-14
 
