@@ -25,6 +25,7 @@ A curated collection of diagnostic and administrative tools for Splunk environme
     - [Submitting Scripts](#submitting-scripts)
   - [Authors](#authors)
   - [Changelog](#changelog)
+    - [v1.8.1 - 2026-07-02](#v181---2026-07-02)
     - [v1.8.0 - 2026-06-24](#v180---2026-06-24)
     - [v1.7.2 - 2026-05-14](#v172---2026-05-14)
     - [v1.7.1 - 2026-05-04](#v171---2026-05-04)
@@ -262,6 +263,12 @@ Send scripts to the repository maintainer for review. Include:
 - Rob Hilgefort (rhilgefort@splunk.com) - Repository setup, review, and stewardship
 
 ## Changelog
+
+### v1.8.1 - 2026-07-02
+
+**Updated:**
+
+- `soar-health-check` - Updated `soar_health_check.py` to v1.5: replaced `os.getlogin()` with `getpass.getuser()` so the SOAR user check no longer fails when the user did not log in directly as the SOAR user (e.g. via `su`/cron), plus refactored logging to use the `logging` module
 
 ### v1.8.0 - 2026-06-24
 
