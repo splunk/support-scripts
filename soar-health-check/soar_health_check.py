@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
+soar_health_check.py
+
 Purpose: Gather information about a Splunk SOAR instance
 
 Authors: Paolo Massara - EMEA Security Products Support Engineer
          Chris Allsup - AMER SOAR Technical Product Specialist
-Release: 1.4
-Date: June 11th 2026
+Release: 1.5
+Date: June 26th 2026
 Note: Tested with SOAR release 8.5, works with > 6.4.0
       2026-02-05 Added: node cluster status check
       2026-02-15 Added: Pipeline failure handling, enhanced user check,
@@ -19,303 +21,287 @@ Note: Tested with SOAR release 8.5, works with > 6.4.0
                         PostgreSQL current day logfile inspection for errors
              Adjusted: Variable names to standardize, PSQL Log now follows SOAR_HOME variable
       2026-06-12 Converted from Bash to Python
+      2026-06-26 Corrected os.getlogin() to getpass.getuser() to fix SOAR User check
 """
 
+import datetime
+import getpass
+import grp
+import logging
 import os
-import sys
-import subprocess
+import pathlib
+import pwd
 import shutil
-from datetime import datetime
-from pathlib import Path
-
+import socket
+import subprocess
+import sys
+from typing import List
 
 ###############################################################################
-# Variables
+# Globals
 ###############################################################################
 
-V_SCRIPT_NAME = os.path.basename(__file__)
-V_TIMESTAMP = datetime.now().strftime("%Y%m%d_%H%M%S")
-V_HOST = os.uname().nodename
-V_SOAR_USER = os.environ.get("PHANTOM_USER", "")
-V_SOAR_GROUP = os.environ.get("PHANTOM_GROUP", "")
-V_SOAR_HOME = os.environ.get("PHANTOM_HOME", "")
-V_HTTPS_PORT = os.environ.get("PHANTOM_HTTPS_PORT", "")
-V_SCRIPT_USER = os.getlogin()
-V_LOG_DIR = f"{V_SOAR_HOME}/var/log/phantom" if V_SOAR_HOME else "/tmp/phantom_logs"
-V_LOG_FILE = f"{V_LOG_DIR}/soar_health_check_{V_TIMESTAMP}.log"
+TIMESTAMP = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
-# Resolve SOAR version once; may fail if phenv is not available yet
-try:
-    V_VERSION = subprocess.check_output(
-        ["phenv", "phantom_version"], text=True, stderr=subprocess.DEVNULL
-    ).strip()
-except Exception:
-    V_VERSION = "unknown"
+SOAR_USER = os.getenv("PHANTOM_USER", "")
+SOAR_GROUP = os.getenv("PHANTOM_GROUP", "")
+SOAR_HOME = os.getenv("PHANTOM_HOME", "")
+HTTPS_PORT = os.getenv("PHANTOM_HTTPS_PORT", "")
 
-# Global log file handle (set up in main)
-_log_fh = None
+HOSTNAME = socket.gethostname()
+SCRIPT_USER = getpass.getuser()
 
+LOG_DIR = pathlib.Path(
+    SOAR_HOME if SOAR_HOME else "/tmp"
+) / "var" / "log" / "phantom"
+
+LOG_FILE = LOG_DIR / f"soar_health_check_{TIMESTAMP}.log"
 
 ###############################################################################
 # Logging
 ###############################################################################
 
-def F_log(message: str) -> None:
-    """Write a timestamped log line to the log file (and stdout if file not open)."""
-    line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {message}"
-    if _log_fh:
-        _log_fh.write(line + "\n")
-        _log_fh.flush()
-    else:
-        print(line)
+
+def setup_logging():
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=[
+            logging.FileHandler(LOG_FILE),
+            logging.StreamHandler(sys.stdout),
+        ],
+    )
 
 
-def F_section(title: str) -> None:
-    """Print a visual section header."""
-    lines = [
-        "",
-        "##################################################################",
-        f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {title}",
-        "##################################################################",
-        "",
-    ]
-    _write_lines(lines)
+def log(message: str):
+    logging.info(message)
 
 
-def _write_lines(lines: list) -> None:
-    """Write plain lines (no timestamp) to the log file."""
-    for line in lines:
-        if _log_fh:
-            _log_fh.write(line + "\n")
-            _log_fh.flush()
-        else:
-            print(line)
+def section(title: str):
+    logging.info("")
+    logging.info("#" * 70)
+    logging.info(title)
+    logging.info("#" * 70)
+    logging.info("")
 
 
 ###############################################################################
-# Helper: run a shell command, log its output; on failure log a warning
+# Helpers
 ###############################################################################
 
-def _run(cmd, warning: str = "", shell: bool = False) -> bool:
+
+def run_command(
+    command,
+    warning=None,
+    timeout=300,
+    shell=False,
+):
     """
-    Run *cmd* (list or string) and write combined stdout+stderr to the log.
-    Returns True on success, False on failure (after logging *warning*).
+    Execute command and write output to log.
     """
+
     try:
         result = subprocess.run(
-            cmd,
+            command,
             shell=shell,
             text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            capture_output=True,
+            timeout=timeout,
         )
-        if _log_fh:
-            _log_fh.write(result.stdout or "")
-            _log_fh.flush()
-        else:
-            print(result.stdout or "", end="")
 
-        if result.returncode != 0:
-            if warning:
-                F_log(warning)
-            return False
-        return True
-    except FileNotFoundError:
-        if warning:
-            F_log(warning)
-        return False
+        if result.stdout:
+            logging.info(result.stdout.rstrip())
+
+        if result.stderr:
+            logging.info(result.stderr.rstrip())
+
+        if result.returncode != 0 and warning:
+            log(f"WARNING: {warning}")
+
+        return result.returncode
+
+    except subprocess.TimeoutExpired:
+        log(f"WARNING: Command timed out: {command}")
+        return 1
+
+    except Exception as exc:
+        log(f"WARNING: Command failed: {exc}")
+        return 1
+
+
+def command_exists(cmd: str) -> bool:
+    return shutil.which(cmd) is not None
+
+
+def get_soar_version():
+
+    try:
+        result = subprocess.run(
+            ["phenv", "phantom_version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        return result.stdout.strip()
+
+    except Exception:
+        return "UNKNOWN"
 
 
 ###############################################################################
 # Validation
 ###############################################################################
 
-def F_user_check() -> None:
-    """Validate that required environment variables are set and the user matches."""
-    if not V_SOAR_USER:
-        F_log("ERROR: PHANTOM_USER environment variable is not set")
-        sys.exit(1)
 
-    if not V_SOAR_HOME:
-        F_log("ERROR: PHANTOM_HOME environment variable is not set")
-        sys.exit(1)
+def user_check():
 
-    if V_SOAR_USER != V_SCRIPT_USER:
-        F_log("ERROR: Please run the script as the same user running SOAR processes")
-        F_log(f"Expected user: {V_SOAR_USER}")
-        F_log(f"Current user : {V_SCRIPT_USER}")
-        sys.exit(1)
-
-    if not V_SOAR_GROUP:
-        F_log("ERROR: PHANTOM_GROUP environment variable is not set")
-        sys.exit(1)
-
-    if not V_HTTPS_PORT:
-        F_log("ERROR: PHANTOM_HTTPS_PORT environment variable is not set")
-        sys.exit(1)
-
-
-###############################################################################
-# Banner Functions
-###############################################################################
-
-def F_start_banner() -> None:
-    """Print the opening system information banner."""
-    _write_lines([
-        "",
-        "##################################################################",
-        "####################### System Information #######################",
-        f"# {datetime.now()} - soar_health_check.py",
-        f"# Host: {V_HOST}",
-        f"# SOAR version: {V_VERSION}",
-        f"# SOAR UI Port: {V_HTTPS_PORT}",
-        f"# SOAR install path: {V_SOAR_HOME}",
-        f"# Log file: {V_LOG_FILE}",
-        "##################################################################",
-        "",
-    ])
-
-    F_log("Instance CPU Information:")
-    _run(["lscpu"])
-
-    _write_lines([""])
-    F_log("Instance Memory Information:")
-    _run(["lsmem"])
-
-    _write_lines([""])
-    F_log("Instance Memory Fragmentation:")
-    _run(["cat", "/proc/buddyinfo"])
-
-    _write_lines([""])
-    F_log("OS Information:")
-    _run(["cat", "/etc/os-release"])
-
-    _write_lines([""])
-    F_log("System Uptime:")
-    _run(["uptime"])
-
-    _write_lines([""])
-    F_log("Disk Health Information:")
-
-    _write_lines([""])
-    F_log("Disks/Mounts:")
-    _run(["lsblk"])
-
-    _write_lines([""])
-    F_log("System Inode Usage:")
-    _run(["df", "-ih"])
-
-    _write_lines([""])
-    F_log("Filesystem Usage:")
-    _run(["df", "-h"])
-
-    _write_lines([""])
-    F_log("SOAR drive Usage:")
-    _run(["du", "-sh", V_SOAR_HOME])
-
-    _write_lines([""])
-    F_log("Crontab Information:")
-    _run(["crontab", "-l"])
-
-    _write_lines([""])
-    F_log("Network Information:")
-    if not _run(["netstat", "-i"], warning="WARNING: netstat command not available"):
-        pass
-    _write_lines([""])
-    if not _run(["netstat", "-r"], warning="WARNING: netstat command not available"):
-        pass
-    _write_lines([""])
-    F_log("Network Connections by transport:")
-    _run(["ss", "-s"], warning="WARNING: ss command not available")
-
-    _write_lines([""])
-
-
-def F_finish_banner() -> None:
-    """Print the closing banner."""
-    _write_lines([
-        "",
-        "##################################################################",
-    ])
-    F_log("Gathering info completed")
-    _write_lines([
-        "##################################################################",
-        "",
-    ])
-
-
-###############################################################################
-# Database Checks
-###############################################################################
-
-def F_db() -> None:
-    F_section("DB INFO")
-
-    _run(["phenv", "dbdiag"], warning="WARNING: phenv dbdiag failed")
-    _write_lines([""])
-
-    _run(
-        ["phenv", "python3", f"{V_SOAR_HOME}/www/manage.py",
-         "configure_db_maintenance", "list"],
-        warning="WARNING: configure_db_maintenance failed",
-    )
-    _write_lines([""])
-
-    F_log("PostgreSQL errors traced today:")
-    day_abbr = datetime.now().strftime("%a")
-    pg_log = f"{V_SOAR_HOME}/data/db/pg_log/postgresql-{day_abbr}.log"
-    _run(
-        ["grep", "-Ei", "error|warning", "-C", "3", pg_log],
-        warning="WARNING: PostgreSQL errors collection failed",
-    )
-    _write_lines([""])
-
-
-###############################################################################
-# SOAR Configuration
-###############################################################################
-
-def F_soar_conf() -> None:
-    F_section("SOAR Configuration")
-
-    # Run config_get and redact sensitive values via Python instead of sed
-    try:
-        result = subprocess.run(
-            ["phenv", "config_get"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+    if not SOAR_USER:
+        raise RuntimeError(
+            "PHANTOM_USER environment variable is not set"
         )
-        import re
-        redacted = re.sub(
-            r'(?i)(password|secret|token).*', r'\1 REDACTED', result.stdout
+
+    if not SOAR_GROUP:
+        raise RuntimeError(
+            "PHANTOM_GROUP environment variable is not set"
         )
-        if _log_fh:
-            _log_fh.write(redacted)
-            _log_fh.flush()
-        else:
-            print(redacted, end="")
 
-        if result.returncode != 0:
-            F_log("WARNING: config_get failed")
-    except FileNotFoundError:
-        F_log("WARNING: config_get failed")
+    if not SOAR_HOME:
+        raise RuntimeError(
+            "PHANTOM_HOME environment variable is not set"
+        )
 
-    _write_lines([""])
+    if not HTTPS_PORT:
+        raise RuntimeError(
+            "PHANTOM_HTTPS_PORT environment variable is not set"
+        )
 
-    _run(
-        ["phenv", "daemon_settings", "read_daemon_settings"],
-        warning="WARNING: daemon_settings failed",
+    if SCRIPT_USER != SOAR_USER:
+        raise RuntimeError(
+            f"Run script as SOAR user.\n"
+            f"Expected: {SOAR_USER}\n"
+            f"Current : {SCRIPT_USER}"
+        )
+
+
+###############################################################################
+# Banner
+###############################################################################
+
+
+def start_banner():
+
+    version = get_soar_version()
+
+    log("")
+    log("##################################################################")
+    log("####################### System Information #######################")
+    log(f"Host: {HOSTNAME}")
+    log(f"SOAR Version: {version}")
+    log(f"SOAR UI Port: {HTTPS_PORT}")
+    log(f"SOAR Home: {SOAR_HOME}")
+    log(f"Log File: {LOG_FILE}")
+    log("##################################################################")
+
+    commands = [
+        ("CPU Information", ["lscpu"]),
+        ("Memory Information", ["lsmem"]),
+        ("Memory Fragmentation", ["cat", "/proc/buddyinfo"]),
+        ("OS Information", ["cat", "/etc/os-release"]),
+        ("System Uptime", ["uptime"]),
+        ("Disk Layout", ["lsblk"]),
+        ("Inode Usage", ["df", "-ih"]),
+        ("Filesystem Usage", ["df", "-h"]),
+        ("SOAR Usage", ["du", "-sh", SOAR_HOME]),
+        ("Crontab", ["crontab", "-l"]),
+    ]
+
+    for title, cmd in commands:
+        section(title)
+        run_command(cmd)
+
+    section("Network Information")
+
+    run_command(
+        ["netstat", "-i"],
+        "netstat unavailable",
     )
-    _write_lines([""])
+
+    run_command(
+        ["netstat", "-r"],
+        "netstat unavailable",
+    )
+
+    run_command(
+        ["ss", "-s"],
+        "ss unavailable",
+    )
+
+
+def finish_banner():
+
+    log("")
+    log("##################################################################")
+    log("Gathering info completed")
+    log("##################################################################")
 
 
 ###############################################################################
-# SOAR Services
+# Warm Standby
 ###############################################################################
 
-def F_soar_services() -> None:
-    F_section("SOAR Services Status")
+
+def warm_standby():
+
+    section("Warm Standby")
+
+    run_command(
+        ["phenv", "setup_warm_standby", "--status"],
+        "Warm standby status failed",
+    )
+
+
+###############################################################################
+# Cluster
+###############################################################################
+
+
+def cluster_checks():
+
+    result = subprocess.run(
+        ["pgrep", "-f", "clusterd"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    if result.returncode != 0:
+        log("Cluster services not detected - skipping cluster checks")
+        return
+
+    section("SOAR Cluster Status")
+
+    run_command(
+        ["phenv", "cluster_management", "--status"],
+        "Cluster status failed",
+    )
+
+    run_command(
+        ["phenv", "cluster_management", "--rabbitmq-health-check"],
+        "RabbitMQ health check failed",
+    )
+
+
+###############################################################################
+# Services
+###############################################################################
+
+
+def soar_services():
+
+    section("SOAR Services")
 
     services = [
         "splunk_forwarder",
@@ -331,172 +317,240 @@ def F_soar_services() -> None:
         "uwsgi",
     ]
 
-    for svc in services:
-        F_log(f"Checking service: {svc}")
-        _run(["phsvc", "status", svc], warning=f"WARNING: Failed checking service {svc}")
-        _write_lines([""])
+    for service in services:
 
-    F_log("Running SOAR health check")
-    _run(
-        ["phenv", "python3", f"{V_SOAR_HOME}/www/manage.py", "check"],
-        warning="WARNING: manage.py check failed",
-    )
-    _write_lines([""])
+        log(f"Checking service: {service}")
 
+        run_command(
+            ["phsvc", "status", service],
+            f"Failed checking {service}",
+        )
 
-###############################################################################
-# SOAR Processes
-###############################################################################
-
-def F_soar_processes() -> None:
-    F_section("SOAR Processes")
-    _run(["ps", "-flyU", V_SOAR_USER], warning="WARNING: Unable to list processes")
-    _write_lines([""])
-
-
-###############################################################################
-# SOAR File Ownership Check
-###############################################################################
-
-def F_soar_file_check() -> None:
-    F_section("SOAR File Ownership Check")
-
-    # Equivalent of: find $V_SOAR_HOME \( \! -user $V_SOAR_USER -o \! -group $V_SOAR_GROUP \) -printf "%u %g %p\n"
-    _run(
+    run_command(
         [
-            "find", V_SOAR_HOME,
-            "(", "!", "-user", V_SOAR_USER,
-            "-o", "!", "-group", V_SOAR_GROUP, ")",
-            "-printf", "%u %g %p\n",
+            "phenv",
+            "python3",
+            f"{SOAR_HOME}/www/manage.py",
+            "check",
         ],
+        "manage.py check failed",
     )
-    _write_lines([""])
 
 
 ###############################################################################
-# PGbouncer Checks
+# Processes
 ###############################################################################
 
-def F_pgbouncer() -> None:
-    F_section("SOAR PGbouncer")
 
-    pgb_queries = [
-        ("PGbouncer Configuration", "SHOW CONFIG;"),
-        ("PGbouncer Databases",     "SHOW DATABASES;"),
-        ("PGbouncer Statistics",    "SHOW STATS_TOTALS;"),
-        ("PGbouncer Clients",       "SHOW CLIENTS;"),
-        ("PGbouncer Servers",       "SHOW SERVERS;"),
+def soar_processes():
+
+    section("SOAR Processes")
+
+    run_command(
+        ["ps", "-flyU", SOAR_USER],
+        "Unable to list processes",
+    )
+
+
+###############################################################################
+# File Ownership
+###############################################################################
+
+
+def soar_file_check():
+
+    section("SOAR File Ownership Check")
+
+    for root, dirs, files in os.walk(SOAR_HOME):
+
+        for item in dirs + files:
+
+            path = os.path.join(root, item)
+
+            try:
+                stat_info = os.stat(path)
+
+                owner = pwd.getpwuid(
+                    stat_info.st_uid
+                ).pw_name
+
+                group = grp.getgrgid(
+                    stat_info.st_gid
+                ).gr_name
+
+                if owner != SOAR_USER or group != SOAR_GROUP:
+                    log(f"{owner} {group} {path}")
+
+            except Exception:
+                continue
+
+
+###############################################################################
+# Configuration
+###############################################################################
+
+
+def soar_configuration():
+
+    section("SOAR Configuration")
+
+    run_command(
+        (
+            "phenv config_get | "
+            "sed -E "
+            "'s/([Pp]assword|[Ss]ecret|[Tt]oken).*/REDACTED/g'"
+        ),
+        "config_get failed",
+        shell=True,
+    )
+
+    run_command(
+        [
+            "phenv",
+            "daemon_settings",
+            "read_daemon_settings",
+        ],
+        "daemon_settings failed",
+    )
+
+
+###############################################################################
+# Database
+###############################################################################
+
+
+def db_checks():
+
+    section("DB INFO")
+
+    run_command(
+        ["phenv", "dbdiag"],
+        "dbdiag failed",
+    )
+
+    run_command(
+        [
+            "phenv",
+            "python3",
+            f"{SOAR_HOME}/www/manage.py",
+            "configure_db_maintenance",
+            "list",
+        ],
+        "configure_db_maintenance failed",
+    )
+
+    logfile = (
+        f"{SOAR_HOME}/data/db/pg_log/"
+        f"postgresql-{datetime.datetime.now():%a}.log"
+    )
+
+    if os.path.exists(logfile):
+
+        run_command(
+            [
+                "grep",
+                "-Ei",
+                "error|warning",
+                "-C",
+                "3",
+                logfile,
+            ],
+            "PostgreSQL error inspection failed",
+        )
+
+
+###############################################################################
+# PGbouncer
+###############################################################################
+
+
+def pgbouncer_checks():
+
+    section("PGbouncer")
+
+    commands = [
+        "SHOW CONFIG;",
+        "SHOW DATABASES;",
+        "SHOW STATS_TOTALS;",
+        "SHOW CLIENTS;",
+        "SHOW SERVERS;",
     ]
 
-    for label, query in pgb_queries:
-        F_log(label)
-        _run(
-            ["psql", "-U", "pgbouncer", "-p", "6432", "-c", query],
-            warning=f"WARNING: {query.rstrip(';')} failed",
+    for sql in commands:
+
+        log(sql)
+
+        run_command(
+            [
+                "psql",
+                "-U",
+                "pgbouncer",
+                "-p",
+                "6432",
+                "-c",
+                sql,
+            ],
+            f"Failed: {sql}",
         )
-        _write_lines([""])
 
 
 ###############################################################################
-# Warm Standby Checks
+# Network
 ###############################################################################
 
-def F_warm_standby() -> None:
-    F_section("Warm Standby")
-    F_log("Warm Standby Status")
-    _run(["phenv", "setup_warm_standby", "--status"])
 
+def network_checks():
 
-###############################################################################
-# Cluster Checks
-###############################################################################
+    section("Network Details")
 
-def F_cluster() -> None:
-    # Check whether clusterd is running (equivalent of pgrep -f clusterd)
-    try:
-        result = subprocess.run(
-            ["pgrep", "-f", "clusterd"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        clusterd_running = result.returncode == 0
-    except FileNotFoundError:
-        clusterd_running = False
+    run_command(
+        ["lsof", "-Tqs", "-i"],
+        "lsof unavailable",
+    )
 
-    if clusterd_running:
-        F_section("SOAR Cluster Status")
-
-        _run(
-            ["phenv", "cluster_management", "--status"],
-            warning="WARNING: cluster status failed",
-        )
-        _write_lines([""])
-
-        _run(
-            ["phenv", "cluster_management", "--rabbitmq-health-check"],
-            warning="WARNING: rabbitmq health check failed",
-        )
-        _write_lines([""])
-    else:
-        F_log("Cluster services not detected - skipping cluster checks")
-
-
-###############################################################################
-# Network Details
-###############################################################################
-
-def F_network() -> None:
-    F_section("Network Details")
-
-    F_log("Network Connections List:")
-    _run(["lsof", "-Tqs", "-i"], warning="WARNING: lsof command not available")
-    _write_lines([""])
-
-    F_log("Network Statistics In Detail:")
-    _run(["netstat", "-s"], warning="WARNING: netstat command not available")
-    _write_lines([""])
+    run_command(
+        ["netstat", "-s"],
+        "netstat unavailable",
+    )
 
 
 ###############################################################################
 # Main
 ###############################################################################
 
-def F_main() -> None:
-    global _log_fh
 
-    # Set up log directory and file before validation (mirrors bash behaviour)
-    Path(V_LOG_DIR).mkdir(parents=True, exist_ok=True)
+def main():
+
+    setup_logging()
+
     try:
-        _log_fh = open(V_LOG_FILE, "w", encoding="utf-8")
-    except OSError as exc:
-        print(f"ERROR: Cannot create log file: {V_LOG_FILE} — {exc}")
+
+        user_check()
+
+        start_banner()
+
+        warm_standby()
+        cluster_checks()
+
+        soar_services()
+        soar_processes()
+        soar_file_check()
+        soar_configuration()
+
+        db_checks()
+        pgbouncer_checks()
+
+        network_checks()
+
+        finish_banner()
+
+        log("Health check completed successfully")
+
+    except Exception as exc:
+
+        log(f"FATAL ERROR: {exc}")
         sys.exit(1)
-
-    try:
-        F_user_check()
-        F_start_banner()
-
-        F_warm_standby()
-        F_cluster()
-
-        F_soar_services()
-        F_soar_processes()
-        F_soar_file_check()
-        F_soar_conf()
-
-        F_db()
-        F_pgbouncer()
-
-        F_network()
-
-        F_finish_banner()
-
-        F_log("Health check completed successfully")
-
-    finally:
-        if _log_fh:
-            _log_fh.close()
 
 
 if __name__ == "__main__":
-    F_main()
+    main()

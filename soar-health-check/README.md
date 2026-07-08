@@ -3,11 +3,27 @@
 ## Overview
 `soar_health_check.py` is a diagnostic utility designed to gather comprehensive information about a Splunk SOAR instance. It automates the collection of system-level metrics, application configuration, service status, and database health to assist in troubleshooting and support case analysis.
 
-**Release:** 1.4  
-**Date:** June 11th, 2026  
+**Release:** 1.5  
+**Date:** June 26th, 2026  
 **Compatibility:** Tested with SOAR release 8.5; compatible with > 6.4.0.
+**Note:** Tested with SOAR release 8.5, works with > 6.4.0
+      2026-02-05 Added: node cluster status check
+      2026-02-15 Added: Pipeline failure handling, enhanced user check,
+                        Warm Standby status, More robust Log File handling,
+                        OS, CPU, Memory, Disk information, File User/Group ownership check
+      2026-06-11 Added: Variables name prefix "V_"
+                        Function name prefix "F_"
+                        Network information section (netstat, ss)
+                        Memory fragmentation info (buddyinfo)
+                        Network statistics details section (lsof, netstat)
+                        PostgreSQL current day logfile inspection for errors
+             Adjusted: Variable names to standardize, PSQL Log now follows SOAR_HOME variable
+      2026-06-12 Converted from Bash to Python
+      2026-06-26 Corrected os.getlogin() to getpass.getuser() to fix SOAR User check
+
 
 ## Prerequisites
+
 The script must be executed by the same user that runs the SOAR processes. The following environment variables must be defined in the shell environment:
 *   `PHANTOM_USER`
 *   `PHANTOM_GROUP`
